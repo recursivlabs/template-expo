@@ -1,0 +1,11 @@
+node_modules
+.expo
+dist
+.env
+.env.local
+.env.production.local
+.env.development.local
+*.tsbuildinfo
+ios/build
+android/build
+package-lock.json
