@@ -1,7 +1,40 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { Recursiv } from '@recursiv/sdk';
-import { BASE_ORIGIN, ORG_ID, createAuthedSdk } from './recursiv';
-import * as storage from './storage';
+import { BASE_URL, ORG_ID, createAuthedSdk } from './recursiv';
+
+import * as SecureStore from 'expo-secure-store';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+// SecureStore doesn't work on web — fall back to AsyncStorage
+const secureStorage = {
+  getItemAsync: (key: string): Promise<string | null> =>
+    Platform.OS === 'web' ? AsyncStorage.getItem(key) : SecureStore.getItemAsync(key),
+  setItemAsync: (key: string, value: string): Promise<void> =>
+    Platform.OS === 'web' ? AsyncStorage.setItem(key, value) : SecureStore.setItemAsync(key, value),
+  deleteItemAsync: (key: string): Promise<void> =>
+    Platform.OS === 'web' ? AsyncStorage.removeItem(key) : SecureStore.deleteItemAsync(key),
+};
+
+// Anonymous SDK — no API key. Used only for sign-up / sign-in.
+const anonSdk = new Recursiv({ allowNoKey: true, baseUrl: BASE_URL });
+
+// Scopes the per-user API key gets at sign-up. Match this to the resources
+// your app actually uses. Add scopes as you add features. Bump AUTH_VERSION
+// when scopes change to force re-auth.
+const USER_KEY_SCOPES = [
+  'users:read',
+  'posts:read', 'posts:write',
+  'communities:read', 'communities:write',
+  'chat:read', 'chat:write',
+  'agents:read', 'agents:write',
+  'tags:read', 'tags:write',
+  'commands:read', 'commands:write',
+  'storage:read', 'storage:write',
+  'organizations:read', 'organizations:write',
+  'databases:read', 'databases:write',
+  'memory:read', 'memory:write',
+];
 
 const KEYS = {
   apiKey: 'recursiv:api_key',
@@ -10,10 +43,10 @@ const KEYS = {
   version: 'recursiv:auth_version',
 };
 
-// Bump this when scopes change to force re-auth
+// Bump this when scopes change to force re-auth.
 const AUTH_VERSION = '1';
 
-interface User {
+interface AuthUser {
   id: string;
   name: string;
   email: string;
@@ -21,7 +54,7 @@ interface User {
 }
 
 interface AuthContextValue {
-  user: User | null;
+  user: AuthUser | null;
   sdk: Recursiv | null;
   orgId: string | null;
   isLoading: boolean;
@@ -33,42 +66,8 @@ interface AuthContextValue {
 
 const AuthContext = React.createContext<AuthContextValue | null>(null);
 
-/**
- * Create a per-user API key using the session cookie from sign-up/sign-in.
- * This key is scoped to the user and used for all subsequent SDK calls.
- */
-async function createApiKeyWithCookie(): Promise<string | null> {
-  try {
-    const res = await fetch(`${BASE_ORIGIN}/api/v1/api-keys`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Origin': BASE_ORIGIN },
-      credentials: 'include',
-      body: JSON.stringify({
-        name: 'App session',
-        scopes: [
-          'posts:read', 'posts:write',
-          'users:read',
-          'communities:read', 'communities:write',
-          'chat:read', 'chat:write',
-          'agents:read', 'agents:write',
-          'memory:read', 'memory:write',
-          'tags:read', 'tags:write',
-          'databases:read', 'databases:write',
-          'storage:read', 'storage:write',
-          'settings:read',
-        ],
-      }),
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    return data.data?.key || data.key || null;
-  } catch {
-    return null;
-  }
-}
-
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = React.useState<User | null>(null);
+  const [user, setUser] = React.useState<AuthUser | null>(null);
   const [authedSdk, setAuthedSdk] = React.useState<Recursiv | null>(null);
   const [orgId, setOrgId] = React.useState<string | null>(null);
   const [isLoading, setIsLoading] = React.useState(true);
@@ -77,17 +76,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     (async () => {
       try {
-        const storedVersion = await storage.getItem(KEYS.version);
+        const storedVersion = await secureStorage.getItemAsync(KEYS.version);
         if (storedVersion !== AUTH_VERSION) {
           await clearStorage();
+          await secureStorage.setItemAsync(KEYS.version, AUTH_VERSION);
           setIsLoading(false);
           return;
         }
 
         const [storedApiKey, storedUser, storedOrgId] = await Promise.all([
-          storage.getItem(KEYS.apiKey),
-          storage.getItem(KEYS.user),
-          storage.getItem(KEYS.orgId),
+          secureStorage.getItemAsync(KEYS.apiKey),
+          secureStorage.getItemAsync(KEYS.user),
+          secureStorage.getItemAsync(KEYS.orgId),
         ]);
 
         if (storedApiKey && storedUser) {
@@ -111,45 +111,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   async function clearStorage() {
     await Promise.all([
-      storage.removeItem(KEYS.apiKey),
-      storage.removeItem(KEYS.user),
-      storage.removeItem(KEYS.orgId),
-      storage.removeItem(KEYS.version),
+      secureStorage.deleteItemAsync(KEYS.apiKey),
+      secureStorage.deleteItemAsync(KEYS.user),
+      secureStorage.deleteItemAsync(KEYS.orgId),
     ]).catch(() => {});
   }
 
   const signUp = React.useCallback(async (name: string, email: string, password: string) => {
-    const res = await fetch(`${BASE_ORIGIN}/api/auth/sign-up/email`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Origin': BASE_ORIGIN },
-      body: JSON.stringify({ name, email, password }),
-      credentials: 'include',
-    });
+    const result = await anonSdk.auth.signUpAndCreateKey(
+      { name, email, password },
+      {
+        name: `app-session-${Date.now()}`,
+        scopes: [...USER_KEY_SCOPES],
+        organizationId: ORG_ID,
+      },
+    );
 
-    if (!res.ok) {
-      const text = await res.text();
-      let parsed: any = {};
-      try { parsed = JSON.parse(text); } catch {}
-      throw new Error(parsed.message || `Sign up failed (${res.status})`);
-    }
-
-    const body = await res.json();
-    const apiKey = await createApiKeyWithCookie();
-    if (!apiKey) throw new Error('Failed to create session key');
-
-    const sdk = createAuthedSdk(apiKey);
-    const authUser: User = {
-      id: body.user?.id || body.id,
-      name: body.user?.name || name,
-      email: body.user?.email || email,
-      image: body.user?.image ?? null,
+    const sdk = createAuthedSdk(result.apiKey);
+    const authUser: AuthUser = {
+      id: result.user?.id || '',
+      name: result.user?.name || name,
+      email: result.user?.email || email,
+      image: result.user?.image ?? null,
     };
 
     await Promise.all([
-      storage.setItem(KEYS.apiKey, apiKey),
-      storage.setItem(KEYS.user, JSON.stringify(authUser)),
-      storage.setItem(KEYS.orgId, ORG_ID),
-      storage.setItem(KEYS.version, AUTH_VERSION),
+      secureStorage.setItemAsync(KEYS.apiKey, result.apiKey),
+      secureStorage.setItemAsync(KEYS.user, JSON.stringify(authUser)),
+      secureStorage.setItemAsync(KEYS.orgId, ORG_ID),
+      secureStorage.setItemAsync(KEYS.version, AUTH_VERSION),
     ]);
 
     setAuthedSdk(sdk);
@@ -158,37 +148,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signIn = React.useCallback(async (email: string, password: string) => {
-    const res = await fetch(`${BASE_ORIGIN}/api/auth/sign-in/email`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Origin': BASE_ORIGIN },
-      body: JSON.stringify({ email, password }),
-      credentials: 'include',
-    });
+    const result = await anonSdk.auth.signInAndCreateKey(
+      { email, password },
+      {
+        name: `app-session-${Date.now()}`,
+        scopes: [...USER_KEY_SCOPES],
+        organizationId: ORG_ID,
+      },
+    );
 
-    if (!res.ok) {
-      const text = await res.text();
-      let parsed: any = {};
-      try { parsed = JSON.parse(text); } catch {}
-      throw new Error(parsed.message || `Sign in failed (${res.status})`);
-    }
-
-    const body = await res.json();
-    const apiKey = await createApiKeyWithCookie();
-    if (!apiKey) throw new Error('Failed to create session key');
-
-    const sdk = createAuthedSdk(apiKey);
-    const authUser: User = {
-      id: body.user?.id || body.id,
-      name: body.user?.name || '',
-      email: body.user?.email || email,
-      image: body.user?.image ?? null,
+    const sdk = createAuthedSdk(result.apiKey);
+    const authUser: AuthUser = {
+      id: result.user?.id || '',
+      name: result.user?.name || '',
+      email: result.user?.email || email,
+      image: result.user?.image ?? null,
     };
 
     await Promise.all([
-      storage.setItem(KEYS.apiKey, apiKey),
-      storage.setItem(KEYS.user, JSON.stringify(authUser)),
-      storage.setItem(KEYS.orgId, ORG_ID),
-      storage.setItem(KEYS.version, AUTH_VERSION),
+      secureStorage.setItemAsync(KEYS.apiKey, result.apiKey),
+      secureStorage.setItemAsync(KEYS.user, JSON.stringify(authUser)),
+      secureStorage.setItemAsync(KEYS.orgId, ORG_ID),
+      secureStorage.setItemAsync(KEYS.version, AUTH_VERSION),
     ]);
 
     setAuthedSdk(sdk);

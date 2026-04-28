@@ -7,13 +7,15 @@ export const BASE_URL =
 
 export const BASE_ORIGIN = BASE_URL.replace(/\/api\/v1$/, '');
 
-export const API_KEY = process.env.EXPO_PUBLIC_RECURSIV_API_KEY || '';
-
 export const ORG_ID = process.env.EXPO_PUBLIC_RECURSIV_ORG_ID || '';
 
 /**
- * Create an authenticated SDK instance with a per-user API key.
- * Used after sign-up/sign-in to scope all calls to the authenticated user.
+ * Build an SDK instance bound to a specific user's API key.
+ *
+ * Use this AFTER sign-up / sign-in. The user's per-user API key is created
+ * by `auth.signUpAndCreateKey` (see lib/auth.tsx) and stored in secure-store
+ * (or AsyncStorage on web). Every SDK call acts as that user — Recursiv
+ * enforces ownership and access. There is no platform / god API key.
  */
 export function createAuthedSdk(apiKey: string): Recursiv {
   return new Recursiv({
@@ -22,25 +24,3 @@ export function createAuthedSdk(apiKey: string): Recursiv {
     timeout: 120_000,
   });
 }
-
-/**
- * Default SDK instance — uses the project API key for public data.
- * For authenticated operations, use createAuthedSdk() with the user's key.
- */
-let _sdk: Recursiv | null = null;
-
-export function getSdk(): Recursiv {
-  if (!_sdk) {
-    if (!API_KEY) throw new Error('No API key configured');
-    _sdk = new Recursiv({
-      apiKey: API_KEY,
-      baseUrl: BASE_URL,
-      timeout: 120_000,
-    });
-  }
-  return _sdk;
-}
-
-export const sdk = API_KEY
-  ? new Recursiv({ apiKey: API_KEY, baseUrl: BASE_URL, timeout: 120_000 })
-  : (null as unknown as Recursiv);

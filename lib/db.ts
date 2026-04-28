@@ -1,60 +1,61 @@
 /**
- * Database helper — pre-built so the Lead agent doesn't write boilerplate.
+ * Database helper — pre-built so AI coding assistants don't write boilerplate.
  *
  * Usage:
- *   import { ensureDb, query, migrate } from '../lib/db';
+ *   import { useAuth } from '@/lib/auth';
+ *   import { ensureDb, query, migrate } from '@/lib/db';
  *
- *   // On app startup (e.g. in useEffect):
- *   await migrate([
+ *   const { sdk } = useAuth();
+ *   if (!sdk) return; // user not signed in yet
+ *
+ *   // On first mount:
+ *   await migrate(sdk, [
  *     `CREATE TABLE IF NOT EXISTS items (
  *       id SERIAL PRIMARY KEY,
  *       title TEXT NOT NULL,
- *       created_by TEXT NOT NULL,
+ *       user_id TEXT NOT NULL,
  *       created_at TIMESTAMPTZ DEFAULT NOW()
  *     )`,
  *   ]);
  *
- *   // Then query:
- *   const rows = await query<Item>('SELECT * FROM items ORDER BY created_at DESC');
+ *   // Then query as the current user:
+ *   const rows = await query<Item>(sdk, 'SELECT * FROM items WHERE user_id = $1', [user.id]);
  */
-import { sdk } from './recursiv';
+import type { Recursiv } from '@recursiv/sdk';
 
-// These will be replaced by the Lead agent with the actual project values.
-// Importing from project.tsx is also fine:
-//   import { PROJECT_ID } from './project';
-const PROJECT_ID = process.env.EXPO_PUBLIC_PROJECT_ID || 'YOUR_PROJECT_ID';
+const PROJECT_ID = process.env.EXPO_PUBLIC_PROJECT_ID || '';
 const DB_NAME = 'app-db';
 
 let _ensured = false;
 
-/** Provision the database (idempotent — safe to call multiple times). */
-export async function ensureDb(): Promise<void> {
+/** Provision the database (idempotent — safe to call on every mount). */
+export async function ensureDb(sdk: Recursiv): Promise<void> {
   if (_ensured) return;
+  if (!PROJECT_ID) throw new Error('EXPO_PUBLIC_PROJECT_ID env var is not set.');
   await sdk.databases.ensure({ project_id: PROJECT_ID, name: DB_NAME });
   _ensured = true;
 }
 
-/** Run a SQL query. Returns typed rows. */
-export async function query<T = any>(
+/** Run a SQL query as the current user. Returns typed rows. */
+export async function query<T = Record<string, unknown>>(
+  sdk: Recursiv,
   sql: string,
-  params?: any[],
+  params?: unknown[],
 ): Promise<T[]> {
+  await ensureDb(sdk);
   const { data } = await sdk.databases.query({
     project_id: PROJECT_ID,
-    name: DB_NAME,
+    database_name: DB_NAME,
     sql,
     params,
   });
-  return (data as any).rows as T[];
+  return data.rows as T[];
 }
 
-/**
- * Run migrations — call once on app startup.
- * Pass an array of CREATE TABLE IF NOT EXISTS statements.
- */
-export async function migrate(statements: string[]): Promise<void> {
-  await ensureDb();
+/** Run migrations once on app boot. Safe to call repeatedly. */
+export async function migrate(sdk: Recursiv, statements: string[]): Promise<void> {
+  await ensureDb(sdk);
   for (const sql of statements) {
-    await query(sql);
+    await query(sdk, sql);
   }
 }

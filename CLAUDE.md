@@ -43,23 +43,32 @@ function Screen() {
 }
 ```
 
-### 2. Database access is gated behind `ensureDb` + `migrate`
+### 2. Database access takes the user's authenticated SDK
 
-[`lib/db.ts`](lib/db.ts) exposes `ensureDb`, `query<T>`, and `migrate(statements[])`. Run `migrate(...)` once on app start (a `useEffect` in `app/_layout.tsx` or the auth layout). It's idempotent.
+[`lib/db.ts`](lib/db.ts) exposes `ensureDb(sdk)`, `query<T>(sdk, sql, params?)`, and `migrate(sdk, statements[])`. They take the **user's authenticated SDK** from `useAuth()` so each query runs as that user — Recursiv enforces ownership.
 
 ```ts
+import { useAuth } from '@/lib/auth';
 import { migrate, query } from '@/lib/db';
 
-await migrate([
-  `CREATE TABLE IF NOT EXISTS items (
-    id SERIAL PRIMARY KEY,
-    title TEXT NOT NULL,
-    user_id TEXT NOT NULL,
-    created_at TIMESTAMPTZ DEFAULT NOW()
-  )`,
-]);
+function MyScreen() {
+  const { sdk, user } = useAuth();
 
-const rows = await query<Item>('SELECT * FROM items WHERE user_id = $1', [user.id]);
+  React.useEffect(() => {
+    if (!sdk) return;
+    (async () => {
+      await migrate(sdk, [
+        `CREATE TABLE IF NOT EXISTS items (
+          id SERIAL PRIMARY KEY,
+          title TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          created_at TIMESTAMPTZ DEFAULT NOW()
+        )`,
+      ]);
+      const rows = await query<Item>(sdk, 'SELECT * FROM items WHERE user_id = $1', [user!.id]);
+    })();
+  }, [sdk, user]);
+}
 ```
 
 ### 3. Files: use `r.storage` (presigned URLs), NOT `lib/storage.ts`

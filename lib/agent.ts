@@ -1,19 +1,19 @@
 /**
- * Agent helper — idempotent agent creation so the Lead agent doesn't write boilerplate.
+ * Agent helper — idempotent agent creation so AI coding assistants don't write boilerplate.
  *
  * Usage:
- *   import { ensureAgent } from '../lib/agent';
+ *   import { useAuth } from '@/lib/auth';
+ *   import { ensureAgent } from '@/lib/agent';
  *
- *   // On app startup or first chat:
- *   const agentId = await ensureAgent();
+ *   const { sdk, orgId } = useAuth();
+ *   if (!sdk || !orgId) return;
  *
- *   // Then stream a conversation:
- *   const stream = sdk.agents.chatStream(agentId, { message: userInput });
- *   for await (const chunk of stream) {
- *     // append chunk.content to UI
- *   }
+ *   const agentId = await ensureAgent(sdk, orgId);
+ *
+ *   // Then chat (RN does not support real streaming — use chat() instead of chatStream):
+ *   const { data: reply } = await sdk.agents.chat(agentId, { message: userInput });
  */
-import { sdk, ORG_ID } from './recursiv';
+import type { Recursiv } from '@recursiv/sdk';
 
 const AGENT_USERNAME = 'app_assistant';
 
@@ -25,34 +25,32 @@ let _agentId: string | null = null;
  *
  * Customize `name`, `system_prompt`, and `model` for your app.
  */
-export async function ensureAgent(opts?: {
-  name?: string;
-  systemPrompt?: string;
-  model?: string;
-  username?: string;
-}): Promise<string> {
+export async function ensureAgent(
+  sdk: Recursiv,
+  orgId: string,
+  opts?: {
+    name?: string;
+    systemPrompt?: string;
+    model?: string;
+    username?: string;
+  },
+): Promise<string> {
   if (_agentId) return _agentId;
 
   const username = opts?.username || AGENT_USERNAME;
 
-  // Check if agent already exists
-  const { data: agents } = await sdk.agents.list({
-    organization_id: ORG_ID,
-  });
-  const existing = (agents as any[]).find(
-    (a: any) => a.username === username,
-  );
+  const { data: agents } = await sdk.agents.list({ organization_id: orgId });
+  const existing = agents.find((a) => a.username === username);
   if (existing) {
     _agentId = existing.id;
     return _agentId!;
   }
 
-  // Create new agent
   const { data: agent } = await sdk.agents.create({
     name: opts?.name || 'App Assistant',
     username,
     model: opts?.model || 'anthropic/claude-sonnet-4',
-    organization_id: ORG_ID,
+    organization_id: orgId,
     system_prompt:
       opts?.systemPrompt ||
       `You are a helpful assistant for this app.
@@ -60,6 +58,6 @@ You have access to the project database and can help users with their questions.
 Be concise and friendly. If you don't know something, say so.`,
   });
 
-  _agentId = (agent as any).id;
+  _agentId = agent.id;
   return _agentId!;
 }
