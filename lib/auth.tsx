@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { Recursiv } from '@recursiv/sdk';
-import { BASE_URL, ORG_ID, createAuthedSdk } from './recursiv';
+import { BASE_URL, PROJECT_ID, createAuthedSdk } from './recursiv';
 
 import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -39,12 +39,16 @@ const USER_KEY_SCOPES = [
 const KEYS = {
   apiKey: 'recursiv:api_key',
   user: 'recursiv:user',
-  orgId: 'recursiv:org_id',
+  projectId: 'recursiv:project_id',
   version: 'recursiv:auth_version',
 };
 
-// Bump this when scopes change to force re-auth.
-const AUTH_VERSION = '1';
+// Bump this when scopes change OR when the auth model changes to force re-auth.
+// Version 2: Project Membership rollout. Stored key is now project-scoped
+// (api_key.project_id is set, organization_id is null). Old version-1 keys
+// were org-scoped; bumping forces a fresh signup so the customer becomes a
+// project_member instead of an organization_member.
+const AUTH_VERSION = '2';
 
 interface AuthUser {
   id: string;
@@ -56,7 +60,7 @@ interface AuthUser {
 interface AuthContextValue {
   user: AuthUser | null;
   sdk: Recursiv | null;
-  orgId: string | null;
+  projectId: string | null;
   isLoading: boolean;
   isAuthenticated: boolean;
   signUp: (name: string, email: string, password: string) => Promise<void>;
@@ -69,7 +73,7 @@ const AuthContext = React.createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = React.useState<AuthUser | null>(null);
   const [authedSdk, setAuthedSdk] = React.useState<Recursiv | null>(null);
-  const [orgId, setOrgId] = React.useState<string | null>(null);
+  const [projectId, setProjectId] = React.useState<string | null>(null);
   const [isLoading, setIsLoading] = React.useState(true);
 
   // Restore session on mount
@@ -84,10 +88,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           return;
         }
 
-        const [storedApiKey, storedUser, storedOrgId] = await Promise.all([
+        const [storedApiKey, storedUser, storedProjectId] = await Promise.all([
           secureStorage.getItemAsync(KEYS.apiKey),
           secureStorage.getItemAsync(KEYS.user),
-          secureStorage.getItemAsync(KEYS.orgId),
+          secureStorage.getItemAsync(KEYS.projectId),
         ]);
 
         if (storedApiKey && storedUser) {
@@ -96,7 +100,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             await sdk.users.me();
             setAuthedSdk(sdk);
             setUser(JSON.parse(storedUser));
-            setOrgId(storedOrgId);
+            setProjectId(storedProjectId);
           } catch {
             await clearStorage();
           }
@@ -113,7 +117,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await Promise.all([
       secureStorage.deleteItemAsync(KEYS.apiKey),
       secureStorage.deleteItemAsync(KEYS.user),
-      secureStorage.deleteItemAsync(KEYS.orgId),
+      secureStorage.deleteItemAsync(KEYS.projectId),
     ]).catch(() => {});
   }
 
@@ -123,7 +127,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       {
         name: `app-session-${Date.now()}`,
         scopes: [...USER_KEY_SCOPES],
-        organizationId: ORG_ID,
+        // Project-scoped key: user becomes a project_member of this app, NOT
+        // an organization_member of the project's owning org. See the data
+        // model reference at packages/server/src/db/CLAUDE.md in the platform repo.
+        projectId: PROJECT_ID,
       },
     );
 
@@ -138,13 +145,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await Promise.all([
       secureStorage.setItemAsync(KEYS.apiKey, result.apiKey),
       secureStorage.setItemAsync(KEYS.user, JSON.stringify(authUser)),
-      secureStorage.setItemAsync(KEYS.orgId, ORG_ID),
+      secureStorage.setItemAsync(KEYS.projectId, PROJECT_ID),
       secureStorage.setItemAsync(KEYS.version, AUTH_VERSION),
     ]);
 
     setAuthedSdk(sdk);
     setUser(authUser);
-    setOrgId(ORG_ID);
+    setProjectId(PROJECT_ID);
   }, []);
 
   const signIn = React.useCallback(async (email: string, password: string) => {
@@ -153,7 +160,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       {
         name: `app-session-${Date.now()}`,
         scopes: [...USER_KEY_SCOPES],
-        organizationId: ORG_ID,
+        projectId: PROJECT_ID,
       },
     );
 
@@ -168,34 +175,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await Promise.all([
       secureStorage.setItemAsync(KEYS.apiKey, result.apiKey),
       secureStorage.setItemAsync(KEYS.user, JSON.stringify(authUser)),
-      secureStorage.setItemAsync(KEYS.orgId, ORG_ID),
+      secureStorage.setItemAsync(KEYS.projectId, PROJECT_ID),
       secureStorage.setItemAsync(KEYS.version, AUTH_VERSION),
     ]);
 
     setAuthedSdk(sdk);
     setUser(authUser);
-    setOrgId(ORG_ID);
+    setProjectId(PROJECT_ID);
   }, []);
 
   const signOut = React.useCallback(async () => {
     await clearStorage();
     setUser(null);
     setAuthedSdk(null);
-    setOrgId(null);
+    setProjectId(null);
   }, []);
 
   const value = React.useMemo(
     () => ({
       user,
       sdk: authedSdk,
-      orgId,
+      projectId,
       isLoading,
       isAuthenticated: !!user,
       signUp,
       signIn,
       signOut,
     }),
-    [user, authedSdk, orgId, isLoading, signUp, signIn, signOut],
+    [user, authedSdk, projectId, isLoading, signUp, signIn, signOut],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
