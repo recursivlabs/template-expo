@@ -1,14 +1,19 @@
 /**
  * Agent helper — idempotent agent creation so AI coding assistants don't write boilerplate.
  *
+ * Note: agents are owned by organizations (not projects), so we still pass
+ * ORG_ID directly from env. The user is a project_member of this app, but
+ * the AI agent they chat with belongs to the project's owning org.
+ *
  * Usage:
  *   import { useAuth } from '@/lib/auth';
+ *   import { ORG_ID } from '@/lib/recursiv';
  *   import { ensureAgent } from '@/lib/agent';
  *
- *   const { sdk, orgId } = useAuth();
- *   if (!sdk || !orgId) return;
+ *   const { sdk } = useAuth();
+ *   if (!sdk) return;
  *
- *   const agentId = await ensureAgent(sdk, orgId);
+ *   const agentId = await ensureAgent(sdk, ORG_ID);
  *
  *   // Then chat (RN does not support real streaming — use chat() instead of chatStream):
  *   const { data: reply } = await sdk.agents.chat(agentId, { message: userInput });

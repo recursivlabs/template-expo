@@ -8,6 +8,7 @@ export const BASE_URL =
 export const BASE_ORIGIN = BASE_URL.replace(/\/api\/v1$/, '');
 
 export const ORG_ID = process.env.EXPO_PUBLIC_RECURSIV_ORG_ID || '';
+export const PROJECT_ID = process.env.EXPO_PUBLIC_RECURSIV_PROJECT_ID || '';
 
 /**
  * Build an SDK instance bound to a specific user's API key.
